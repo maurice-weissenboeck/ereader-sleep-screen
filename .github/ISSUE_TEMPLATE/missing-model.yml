@@ -1,0 +1,47 @@
+name: A missing or wrong model
+description: An e-reader that is not in data/devices.json, or a screen size that is wrong there.
+title: "Model: "
+labels: [device data]
+body:
+  - type: input
+    id: model
+    attributes:
+      label: Model
+      description: The maker and the model's full name, with its generation or year where the maker reuses a name.
+      placeholder: Kobo Libra 2 (2021)
+    validations:
+      required: true
+  - type: input
+    id: pixels
+    attributes:
+      label: Screen pixels
+      description: Width and height in portrait.
+      placeholder: 1264 x 1680
+    validations:
+      required: true
+  - type: input
+    id: ppi
+    attributes:
+      label: Pixels per inch
+      description: The ppi on the maker's page, or the screen's diagonal if the page gives no ppi.
+      placeholder: 300 ppi
+  - type: textarea
+    id: source
+    attributes:
+      label: Where the pixels are stated
+      description: >
+        A link to the maker's page, manual or specification table that states them. If no maker page states them,
+        an entry needs two separate sources. One of them can be a size read from the running device: a framebuffer
+        line from a log, or the size of a screenshot taken on the device, with the firmware version.
+    validations:
+      required: true
+  - type: input
+    id: colour
+    attributes:
+      label: Colour screen
+      description: Yes or no. Yes only if the maker says that the screen shows colour, with a link to that page.
+  - type: textarea
+    id: way
+    attributes:
+      label: How the picture is set on the device
+      description: Optional. Where the setting for a picture of your own is on the device, with a link to the maker's page that describes it.

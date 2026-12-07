@@ -1,0 +1,58 @@
+{
+  "name": "ereader-sleep-screen",
+  "version": "1.0.0",
+  "description": "Sleep screen PNGs at the exact pixel dimensions of an e-reader's screen: a CLI, the engine behind readmarky.com/tools/sleep-screen, and the screen sizes of 77 models with their sources.",
+  "keywords": [
+    "e-reader",
+    "e-ink",
+    "sleep-screen",
+    "screensaver",
+    "kindle",
+    "kobo",
+    "boox",
+    "remarkable",
+    "supernote",
+    "pocketbook",
+    "tolino",
+    "dithering",
+    "png"
+  ],
+  "homepage": "https://readmarky.com/tools/sleep-screen/",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/maurice-weissenboeck/ereader-sleep-screen.git"
+  },
+  "bugs": "https://github.com/maurice-weissenboeck/ereader-sleep-screen/issues",
+  "author": "Maurice Weissenböck",
+  "license": "MIT AND CC-BY-4.0",
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "bin": {
+    "ereader-sleep-screen": "cli/bin.mjs"
+  },
+  "exports": {
+    ".": "./src/index.mjs",
+    "./find": "./src/find.mjs",
+    "./devices": "./src/devices.mjs",
+    "./data/devices.json": "./data/devices.json"
+  },
+  "files": [
+    "cli",
+    "src",
+    "data"
+  ],
+  "scripts": {
+    "test": "node --test --test-concurrency=1 \"tests/*.test.mjs\"",
+    "typecheck": "tsc --project . && tsc --project tsconfig.browser.json"
+  },
+  "dependencies": {
+    "fflate": "0.8.3",
+    "sharp": "0.35.6"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.4",
+    "typescript": "5.9.3"
+  }
+}
