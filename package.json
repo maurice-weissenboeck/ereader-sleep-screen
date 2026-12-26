@@ -1,7 +1,7 @@
 {
   "name": "ereader-sleep-screen",
-  "version": "1.0.0",
-  "description": "Sleep screen PNGs at the exact pixel dimensions of an e-reader's screen: a CLI, the engine behind readmarky.com/tools/sleep-screen, and the screen sizes of 77 models with their sources.",
+  "version": "1.1.0",
+  "description": "Sleep screen PNGs at the exact pixel dimensions of an e-reader's screen: a CLI, the engine behind readmarky.com/tools/sleep-screen, and the screen sizes of 79 models with their sources.",
   "keywords": [
     "e-reader",
     "e-ink",
@@ -27,28 +27,42 @@
   "license": "MIT AND CC-BY-4.0",
   "type": "module",
   "engines": {
-    "node": ">=24"
+    "node": ">=22"
   },
   "bin": {
     "ereader-sleep-screen": "cli/bin.mjs"
   },
   "exports": {
-    ".": "./src/index.mjs",
-    "./find": "./src/find.mjs",
-    "./devices": "./src/devices.mjs",
-    "./data/devices.json": "./data/devices.json"
+    ".": {
+      "types": "./types/index.d.mts",
+      "default": "./src/index.mjs"
+    },
+    "./find": {
+      "types": "./types/find.d.mts",
+      "default": "./src/find.mjs"
+    },
+    "./devices": {
+      "types": "./types/devices.d.mts",
+      "default": "./src/devices.mjs"
+    },
+    "./data/devices.json": {
+      "types": "./data/devices.d.mts",
+      "default": "./data/devices.json"
+    }
   },
   "files": [
     "cli",
     "src",
+    "types",
     "data"
   ],
   "scripts": {
     "test": "node --test --test-concurrency=1 \"tests/*.test.mjs\"",
-    "typecheck": "tsc --project . && tsc --project tsconfig.browser.json"
+    "typecheck": "tsc --project . && tsc --project tsconfig.browser.json",
+    "types": "tsc --project tsconfig.types.json"
   },
   "dependencies": {
-    "fflate": "0.8.3",
+    "fflate": "0.8.4",
     "sharp": "0.35.6"
   },
   "devDependencies": {

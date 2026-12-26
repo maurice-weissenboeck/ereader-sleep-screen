@@ -16,7 +16,7 @@ import { ZOOM, fileName, newView, screenOf } from '../src/geometry.mjs';
 import { LIMITS, TONES, TONE_IDS, isTone } from '../src/limits.mjs';
 
 /** The command's version; package.json says the same. */
-export const VERSION = '1.0.0';
+export const VERSION = '1.1.0';
 
 /** The command's name, as the usage text says it. */
 export const COMMAND = 'ereader-sleep-screen';

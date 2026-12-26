@@ -10,13 +10,13 @@
 # Marky Sleep Screen
 
 Turns a picture into a sleep screen for an e-reader: a PNG with exactly the pixels of its screen, in 16 greys, in
-black and white, or in 4,096 colours for a colour screen. It knows the screen sizes of 77 models from Kindle, Kobo,
+black and white, or in 4,096 colours for a colour screen. It knows the screen sizes of 79 models from Kindle, Kobo,
 BOOX, Supernote, PocketBook, tolino and reMarkable, and where each size is stated.
 
 **In the browser:** [readmarky.com/tools/sleep-screen](https://readmarky.com/tools/sleep-screen/). The page runs
 this code in your tab. The picture is never uploaded, and there is no account.
 
-**In the terminal,** with Node 24 or newer:
+**In the terminal,** with Node 22 or newer:
 
 ```sh
 npx ereader-sleep-screen photo.jpg --device "reMarkable 2"
@@ -28,7 +28,7 @@ Wrote "marky-sleep-1404x1872.png", 1404 x 1872 pixels for the reMarkable 2.
 
 npx fetches the package from npm. It has two direct dependencies: [sharp](https://sharp.pixelplumbing.com/) decodes
 the picture, and [fflate](https://github.com/101arrowz/fflate) compresses the PNG. To pin a version, add it to the
-name: `npx ereader-sleep-screen@1.0.0`.
+name: `npx ereader-sleep-screen@1.1.0`.
 
 How the PNG gets onto the device depends on the maker. BOOX, Supernote, PocketBook and tolino describe a setting for
 a picture of your own. [`data/devices.json`](data/devices.json) says where that setting is and links the maker's
@@ -41,7 +41,7 @@ page, and the page shows both after saving. For Kindle, Kobo and reMarkable the 
   published file.
   - For 66 models the source is a page of the maker: a product page, a help page, a manual or the maker's own shop.
   - Amazon publishes no pixel dimensions for its Kindles, and Kobo none for three models it no longer sells, so
-    those 11 entries list two or more separate sources each; for 8 of them, one source is a size that an owner read
+    those 13 entries list two or more separate sources each; for 10 of them, one source is a size that an owner read
     from the running device.
 - **The same pixels give the same bytes.** From the decoded picture on, every step is arithmetic in this code: no
   canvas scaling, no clock, no random number. The page and the command run the same engine. The tests pin five PNGs by
@@ -144,7 +144,7 @@ over it. A folder at the name, or a symbolic link to one, is never replaced.
 | `about` | The description of the fields, in the file itself. |
 | `default` | The `id` of the model the page starts with. |
 | `makers` | The seven makers, each with `id`, `name` and `way`. |
-| `models` | The 77 models, one entry each. |
+| `models` | The 79 models, one entry each. |
 
 `way` says where the maker's software has the setting for a picture of your own (`text`, in the words of this data)
 and links the maker's page that describes it (`source`). It is `null` for a maker that describes no such setting.
@@ -200,7 +200,9 @@ A shorter list with the id, the maker, the model, the width and the height of ea
    - `grey16`: the same 16 greys, rounded.
    - `bw`: black and white with the same error diffusion.
    - `colour`: 16 levels per channel (4,096 colours) with the same error diffusion, for a colour screen.
-4. **PNG.** IHDR, IDAT and IEND only: 8 bits, grey or RGB, deflate from fflate at a fixed level (`src/png.mjs`).
+4. **PNG.** IHDR, IDAT and IEND only: 8 bits, grey or RGB, deflate from fflate at a fixed level (`src/png.mjs`). The
+   stream is inflated once and compared with the rows before it is written; where it does not inflate, the rows are
+   deflated again in one step. That check needs fflate's `zlibSync` and `unzlibSync`; with `Zlib` alone it is left out.
 
 Scale, Tone and PNG are generators. They yield the fraction done after each band of 64 rows and after the last,
 shorter one, so a caller can report progress and stop between bands.
@@ -210,7 +212,7 @@ command with sharp, and both lay transparency on white first. From the decoded p
 the same input and the same version of fflate, which `package.json` pins.
 
 ```js
-import { Zlib } from 'fflate';
+import { Zlib, unzlibSync, zlibSync } from 'fflate';
 import { prepareSource, newView, pngOf } from './src/index.mjs';
 import data from './data/devices.json' with { type: 'json' };
 
@@ -218,11 +220,13 @@ import data from './data/devices.json' with { type: 'json' };
 const source = prepareSource(rgba, width, height);
 const device = data.models.find((d) => d.id === 'kobo-libra-colour');
 // a Uint8Array: a PNG of 1264 x 1680 pixels
-const png = pngOf(source, newView(), device, 'colour', { Zlib });
+const png = pngOf(source, newView(), device, 'colour', { Zlib, zlibSync, unzlibSync });
 ```
 
 As a dependency (`npm install ereader-sleep-screen`), the package exports the engine (`ereader-sleep-screen`), the
-model search (`/find`), the rules of the data (`/devices`) and the data (`/data/devices.json`).
+model search (`/find`), the rules of the data (`/devices`) and the data (`/data/devices.json`). Each of the four
+comes with its types, for TypeScript 5.7 or newer and without `allowJs`. The import of the data with `type: 'json'`
+needs a `module` setting that knows import attributes, such as `nodenext` or `esnext`.
 
 The page and the command take files up to 40 MB (40 × 1024 × 1024 bytes) and 12,000 pixels on the longest side, and
 both work on a copy of at most 16 million pixels (`src/limits.mjs`).
@@ -252,9 +256,10 @@ their turn; it keeps nothing about tasks. The rules, in short:
 |---|---|
 | `cli/` | The command: arguments (`args.mjs`, pure), decoding (`decode.mjs`), files (`files.mjs`), the run (`main.mjs`), the executable (`bin.mjs`) |
 | `src/` | The engine: picture header, view geometry, resampling, tones, PNG writer; the model search; the rules of the data; the worker's state machine |
+| `types/` | The type declarations of `src/`, written by TypeScript from the JSDoc types (`npm run types`) |
 | `browser/worker.mjs` | The web worker of the page, with fflate's browser build in `browser/vendor/` |
-| `data/devices.json` | The screen sizes, one entry per model, with where each figure comes from |
-| `tests/` | `node:test` suites for the engine, the picture header, the state machine, the command, the search, the data, the package files and this README |
+| `data/devices.json` | The screen sizes, one entry per model, with where each figure comes from; its types are `data/devices.d.mts` |
+| `tests/` | `node:test` suites for the engine, the picture header, the state machine, the command, the search, the data, the package files, the types and this README |
 
 ## Tests
 
@@ -266,7 +271,8 @@ npm run typecheck
 
 The tests run on Node's own test runner. `src/`, `cli/` and `browser/worker.mjs` are plain JavaScript modules with
 JSDoc types, checked by TypeScript in strict mode. The engine and the worker are checked a second time without
-Node's types (`tsconfig.browser.json`), so neither can use a Node API unnoticed. A workflow runs the tests and the
+Node's types (`tsconfig.browser.json`), so neither can use a Node API unnoticed. `tests/types.test.mjs` packs the
+package and compiles a small TypeScript project against it (`tests/consumer/use.mts`). A workflow runs the tests and the
 type check on every push and pull request (`.github/workflows/test.yml`).
 
 ## A missing or wrong model

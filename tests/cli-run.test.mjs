@@ -20,7 +20,9 @@ import { open } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { inflateSync } from 'node:zlib';
 import * as fflate from 'fflate';
+import sharp from 'sharp';
 
 import { listJson, listText, plan, quote, usageText } from '../cli/args.mjs';
 import { NOT_READABLE, decode } from '../cli/decode.mjs';
@@ -345,7 +347,7 @@ describe('the arguments', () => {
   test('--help, --version and --list print to stdout, exit 0, nothing on stderr', async () => {
     const cases = [
       [['--help'], usageText()],
-      [['--version'], '1.0.0\n'],
+      [['--version'], '1.1.0\n'],
       [['--list'], listText(/** @type {any} */ (plan(['--list'], DATA)).models)],
       [['--list', 'kobo', '--json'], listJson(/** @type {any} */ (plan(['--list', 'kobo'], DATA)).models)],
     ];
@@ -362,7 +364,7 @@ describe('the arguments', () => {
 // Kobo Libra Colour in the default tone. A change of the resampling, the tone Dithered, the PNG writer or fflate
 // changes it (the engine's own pin of that tone changes with it); a change of sharp cannot, because the decode of an
 // opaque PNG of this size computes nothing.
-const PINNED = 'a01526b457757728';
+const PINNED = 'cc521e2c8b21df71';
 
 describe('the same picture gives the same bytes', () => {
   test('the decode is exact, the PNG is the engine\'s, twice the same; the bytes of one case are pinned', async () => {
@@ -380,8 +382,54 @@ describe('the same picture gives the same bytes', () => {
     assert.deepEqual(second.store.get('marky-sleep-1264x1680.png'), png);
     const hash = createHash('sha256').update(png).digest('hex').slice(0, 16);
     assert.equal(hash, PINNED, `the pinned hash is ${PINNED}, these bytes give ${hash}`);
+    // node:zlib, which shares no code with fflate, inflates it: 1680 rows of a filter byte and 1264 grey samples
+    assert.equal(inflated(png).length, 1680 * (1 + 1264));
+  });
+
+  test('a night sky in Black and white for the Kindle (2019): a PNG that node:zlib inflates, the engine\'s', async () => {
+    // the night sky of engine.test.mjs (nightSky), as RGB; fflate 0.8.3's streaming Zlib wrote a stream for this
+    // screen that refers back before its start (the code audit of 2026-12-15, F4-1)
+    const [width, height] = [900, 1200];
+    const rgb = new Uint8Array(width * height * 3);
+    for (let p = 0; p < rgb.length; p += 3) rgb.set([5, 6, 10], p);
+    let s = 5;
+    const rnd = () => ((s = (s * 1103515245 + 12345) >>> 0) >>> 16) / 65536;
+    for (let k = 0; k < 400; k++) {
+      const cx = Math.floor(rnd() * width);
+      const cy = Math.floor(rnd() * height);
+      const r = 1 + rnd() * 2;
+      for (let y = Math.max(0, Math.floor(cy - r)); y <= Math.min(height - 1, Math.ceil(cy + r)); y++) {
+        for (let x = Math.max(0, Math.floor(cx - r)); x <= Math.min(width - 1, Math.ceil(cx + r)); x++) {
+          if ((x - cx) ** 2 + (y - cy) ** 2 <= r * r) rgb.set([255, 255, 255], (y * width + x) * 3);
+        }
+      }
+    }
+    // the input from sharp's PNG writer, not from the engine's
+    const input = new Uint8Array(await sharp(rgb, { raw: { width, height, channels: 3 } }).png().toBuffer());
+    const { code, store } = await runOn(['in.png', '-d', 'kindle-2019', '-t', 'bw'], {}, { 'in.png': input });
+    assert.equal(code, EXIT.done);
+    const png = store.get('marky-sleep-600x800.png');
+    assert.ok(png);
+    assert.equal(inflated(png).length, 800 * (1 + 600));
+    const image = { data: rgb, width, height, channels: /** @type {3} */ (3) };
+    assert.deepEqual(png, pngOf(prepareSource(rgbaOf(image).data, width, height), newView(), { pixels: [600, 800], colour: false }, 'bw', fflate));
   });
 });
+
+/**
+ * The zlib stream of a PNG (its IDAT chunks' data, joined) inflated by node:zlib, which throws for a stream that is
+ * not valid.
+ * @param {Uint8Array} png
+ */
+function inflated(png) {
+  const view = new DataView(png.buffer, png.byteOffset, png.byteLength);
+  /** @type {Uint8Array[]} */
+  const idat = [];
+  for (let at = 8; at < png.length; at += 12 + view.getUint32(at)) {
+    if (String.fromCharCode(...png.subarray(at + 4, at + 8)) === 'IDAT') idat.push(png.subarray(at + 8, at + 8 + view.getUint32(at)));
+  }
+  return inflateSync(Buffer.concat(idat));
+}
 
 /**
  * Runs `body` in a fresh folder under the system's temporary folder with the input picture as in.png, then removes
@@ -541,7 +589,7 @@ describe('the executable', () => {
   test('the device data found from the executable, a PNG written, refused, overwritten, sent to stdout', () =>
     inFreshFolder((folder) => {
       const version = command(['--version'], folder);
-      assert.deepEqual([version.status, version.stdout.toString('utf8'), version.stderr], [0, '1.0.0\n', '']);
+      assert.deepEqual([version.status, version.stdout.toString('utf8'), version.stderr], [0, '1.1.0\n', '']);
 
       const list = command(['--list'], folder);
       assert.equal(list.status, 0);

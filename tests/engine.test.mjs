@@ -16,10 +16,12 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { deflateRawSync, inflateSync } from 'node:zlib';
 import * as fflate from 'fflate';
 
 import {
   HEAD_BYTES,
+  LEVEL,
   LIMITS,
   REFUSALS,
   Refused,
@@ -97,7 +99,13 @@ function chunks(bytes) {
   }
   return out;
 }
-/** width, height, colour type and the unfiltered samples of a PNG this engine wrote */
+/** The zlib stream of a PNG: its IDAT chunks' data, joined. */
+const idatOf = (bytes) => new Uint8Array(Buffer.concat(chunks(bytes).filter((c) => c.type === 'IDAT').map((c) => c.body)));
+
+/**
+ * width, height, colour type and the unfiltered samples of a PNG this engine wrote. The stream is inflated by
+ * node:zlib, which shares no code with fflate and, like libpng, refuses a back-reference before the stream's start.
+ */
 function readPng(bytes) {
   const list = chunks(bytes);
   assert.equal(list[0].type, 'IHDR');
@@ -109,7 +117,7 @@ function readPng(bytes) {
   const type = list[0].body[9];
   assert.equal(list[0].body[8], 8, 'bit depth');
   const ch = type === 2 ? 3 : 1;
-  const raw = fflate.unzlibSync(new Uint8Array(Buffer.concat(list.slice(1, -1).map((c) => c.body))));
+  const raw = inflateSync(idatOf(bytes));
   assert.equal(raw.length, height * (width * ch + 1));
   const samples = new Uint8Array(width * height * ch);
   for (let y = 0; y < height; y++) {
@@ -232,10 +240,10 @@ describe('the tones', () => {
 // the view (the whole picture on white, turned, zoomed, moved off the centre). A change of the resampling, a tone, the
 // PNG writer or the deflate level changes one of them: change it on purpose only, and say why in the commit.
 const PINS = Object.freeze([
-  { tone: 'dither', device: GREY, view: newView(), hash: 'e4d1f16f04c58987' },
-  { tone: 'grey16', device: GREY, view: { ...newView(), fit: 'whole' }, hash: '5e50a4600e868f0d' },
-  { tone: 'bw', device: GREY, view: { ...newView(), turned: true, zoom: 2.5, cx: 0.2, cy: 0.7 }, hash: '3dc7c7c971e98d02' },
-  { tone: 'colour', device: COLOUR, view: { ...newView(), turned: true, zoom: 1.5, cx: 0.8, cy: 0.3 }, hash: '3729a71adc0bb39e' },
+  { tone: 'dither', device: GREY, view: newView(), hash: 'b8423b217bb254f1' },
+  { tone: 'grey16', device: GREY, view: { ...newView(), fit: 'whole' }, hash: '7d6bd1f9982351ff' },
+  { tone: 'bw', device: GREY, view: { ...newView(), turned: true, zoom: 2.5, cx: 0.2, cy: 0.7 }, hash: '86d051ecb8b72e96' },
+  { tone: 'colour', device: COLOUR, view: { ...newView(), turned: true, zoom: 1.5, cx: 0.8, cy: 0.3 }, hash: '784f02335d9ed04f' },
 ]);
 
 describe('the same input gives the same bytes', () => {
@@ -268,6 +276,130 @@ describe('the same input gives the same bytes', () => {
     assert.deepEqual(step.value, pngOf(SOURCE, newView(), big, 'colour', fflate));
     assert.ok(seen.length > 10 && seen.every((v, i) => v >= 0 && v <= 1 && (i === 0 || v >= seen[i - 1])), seen.join(' '));
     assert.equal(seen.at(-1), 1);
+  });
+});
+
+/**
+ * A night sky, w x h, opaque: near-black (#05060a) with 400 white discs of radius 1 to 3 at fixed places. fflate 0.8.3's
+ * streaming Zlib, fed in bands, wrote streams that refer back before their start for this picture in Plain and Black
+ * and white (fflate issue 300, fixed in 0.8.4; the code audit of 2026-12-15, F4-1).
+ */
+function nightSky(w = 900, h = 1200) {
+  const rgba = new Uint8ClampedArray(w * h * 4);
+  for (let p = 0; p < rgba.length; p += 4) rgba.set([5, 6, 10, 255], p);
+  let s = 5;
+  const rnd = () => ((s = (s * 1103515245 + 12345) >>> 0) >>> 16) / 65536;
+  for (let k = 0; k < 400; k++) {
+    const cx = Math.floor(rnd() * w);
+    const cy = Math.floor(rnd() * h);
+    const r = 1 + rnd() * 2;
+    for (let y = Math.max(0, Math.floor(cy - r)); y <= Math.min(h - 1, Math.ceil(cy + r)); y++) {
+      for (let x = Math.max(0, Math.floor(cx - r)); x <= Math.min(w - 1, Math.ceil(cx + r)); x++) {
+        if ((x - cx) ** 2 + (y - cy) ** 2 <= r * r) rgba.set([255, 255, 255], (y * w + x) * 4);
+      }
+    }
+  }
+  return prepareSource(rgba, w, h);
+}
+
+/** Adler-32 of `bytes`, big-endian, as a zlib stream ends. @param {Uint8Array} bytes */
+function adler32(bytes) {
+  let a = 1;
+  let b = 0;
+  for (const v of bytes) {
+    a = (a + v) % 65521;
+    b = (b + a) % 65521;
+  }
+  return new Uint8Array([b >>> 8, b & 255, a >>> 8, a & 255]);
+}
+
+/**
+ * The kind of stream fflate 0.8.3's streaming Zlib wrote for such pictures, made with node:zlib: deflate data that
+ * refers back into 32 KB of zeros before its start, under a zlib header that names no dictionary. Black rows (filter
+ * byte 0, samples 0) at the top refer into those zeros.
+ * @param {Uint8Array} bytes
+ */
+const zeroPrefixStream = (bytes) =>
+  new Uint8Array(Buffer.concat([Buffer.from([0x78, 0x9c]), deflateRawSync(bytes, { level: LEVEL, dictionary: new Uint8Array(32768) }), adler32(bytes)]));
+
+/** A Zlib stream as encodePng drives it that writes zeroPrefixStream of everything pushed, at the final push. */
+class ZeroPrefixZlib {
+  /** @type {Uint8Array[]} */
+  parts = [];
+  /** @type {((data: Uint8Array, final: boolean) => void) | undefined} */
+  ondata;
+  /** @param {Uint8Array} data @param {boolean} final */
+  push(data, final) {
+    this.parts.push(data);
+    if (final) this.ondata?.(zeroPrefixStream(new Uint8Array(Buffer.concat(this.parts))), true);
+  }
+}
+
+/** The filtered rows of a PNG of `image`: filter byte 0, then the row's samples. */
+function rowsOf({ data, width, height, channels }) {
+  const rows = new Uint8Array(height * (width * channels + 1));
+  for (let y = 0; y < height; y++) rows.set(data.subarray(y * width * channels, (y + 1) * width * channels), y * (width * channels + 1) + 1);
+  return rows;
+}
+
+describe('every PNG inflates in a strict inflater', () => {
+  test('a night sky on the Kindle (2019) in every tone, fill and whole, upright and turned', () => {
+    // the smallest screen of the data on which the old writer failed, in 6 of these 12 cases; a colour screen of the
+    // data costs seconds here, and the colour rows of the replacement are tested below
+    const sky = nightSky();
+    const device = DATA.models.find((d) => d.id === 'kindle-2019');
+    for (const tone of tonesFor(device).map((t) => t.id)) {
+      for (const fit of ['fill', 'whole']) {
+        for (const turned of [false, true]) {
+          const image = run(renderScreen(sky, { ...newView(), fit, turned }, device, tone));
+          const label = `${tone} ${fit}${turned ? ' turned' : ''}`;
+          // readPng inflates with node:zlib; the samples are the screen's pixels
+          const { width, height, samples } = readPng(run(encodePng(image, fflate)));
+          assert.deepEqual([width, height], [image.width, image.height], label);
+          assert.ok(Buffer.from(samples).equals(Buffer.from(image.data)), label);
+        }
+      }
+    }
+  });
+
+  test("a stream that does not inflate is replaced by the one-shot deflate of the same rows, grey and colour", () => {
+    for (const channels of /** @type {const} */ ([1, 3])) {
+      // black at the top, a white dot in each band: the rows refer back into the zeros before the stream
+      const width = 40;
+      const height = 2 * BAND + 9;
+      const data = new Uint8Array(width * height * channels);
+      for (let y = 5; y < height; y += 23) data.fill(255, (y * width + 7) * channels, (y * width + 9) * channels);
+      const image = { data, width, height, channels };
+      const rows = rowsOf(image);
+      // the premise: such a stream is refused, by node:zlib and by fflate's own inflater
+      assert.throws(() => inflateSync(zeroPrefixStream(rows)), /invalid distance too far back/);
+      assert.throws(() => fflate.unzlibSync(zeroPrefixStream(rows)), /invalid distance/);
+      const gen = encodePng(image, { ...fflate, Zlib: ZeroPrefixZlib });
+      const fractions = [];
+      let step;
+      while (!(step = gen.next()).done) fractions.push(step.value);
+      // the same pauses as a stream that inflates: one per band, the last one at 1
+      assert.deepEqual(fractions, [BAND / height, (2 * BAND) / height, 1], `${channels} channels`);
+      const png = step.value;
+      assert.deepEqual(idatOf(png), fflate.zlibSync(rows, { level: LEVEL }), `${channels} channels`);
+      assert.ok(Buffer.from(readPng(png).samples).equals(Buffer.from(data)), `${channels} channels`);
+    }
+  });
+
+  test('when the one-shot deflate does not inflate either, the writer throws instead of writing the PNG', () => {
+    const image = { data: new Uint8Array(30 * 70), width: 30, height: 70, channels: /** @type {1} */ (1) };
+    image.data[30 * 69] = 255;
+    const broken = { ...fflate, Zlib: ZeroPrefixZlib, zlibSync: zeroPrefixStream };
+    assert.throws(() => run(encodePng(image, broken)), /^Error: the PNG's deflate stream does not inflate/);
+  });
+
+  test("a writer given fflate's Zlib alone, as version 1.0.0 took it, writes the same bytes, and they inflate", () => {
+    // the night sky on the Kindle (2019) in Plain, on which fflate 0.8.3 wrote a broken stream: from 0.8.4 on the
+    // stream needs no replacement, so the check that is left out would have changed nothing
+    const image = run(renderScreen(nightSky(), newView(), DATA.models.find((d) => d.id === 'kindle-2019'), 'grey16'));
+    const png = run(encodePng(image, { Zlib: fflate.Zlib }));
+    assert.ok(Buffer.from(readPng(png).samples).equals(Buffer.from(image.data)));
+    assert.deepEqual(png, run(encodePng(image, fflate)));
   });
 });
 

@@ -8,7 +8,8 @@
 // applies. One decoder turns such a picture, another shows it as stored, and which browser does what is not known. So
 // no size read here is right for every decoder, and such a file is marked `turnInDoubt` instead: a decoder may give
 // its width and height swapped. The page's worker then asks the browser for no size and scales the picture it gets.
-// A JPEG and an AVIF are never marked, because every decoder turns them as their size here says.
+// A JPEG and an AVIF are never marked, because the decoders turn them as their size here says (with one exception for
+// rare JPEGs, in jpeg below).
 // The mark errs on one side: a file that a decoder might turn is marked, because a mark too many costs memory and a
 // mark too few stretches the picture.
 
@@ -100,10 +101,19 @@ function sized(type, width, height) {
   return width > 0 && height > 0 ? { type, width, height } : null;
 }
 
-/** A JPEG's size as shown, from its first frame header. @param {Uint8Array} b */
+/**
+ * A JPEG's size as shown, from its first frame header, turned by the orientation of its first Exif segment: the first
+ * APP1 segment that starts with "Exif\0\0" and holds more than those 6 bytes. That is the segment Chromium (Skia's
+ * SkJpegMetadataDecoder), Safari (ImageIO) and sharp apply, also when it holds no orientation and a later one does;
+ * an APP1 segment of another kind (XMP) before it does not count. Firefox reads only the first APP1 segment of any
+ * kind, so it applies no orientation to a JPEG whose first APP1 segment is XMP or an empty Exif one; such a file is not
+ * marked turnInDoubt either, and a quarter turn in its Exif segment stretches it there.
+ * @param {Uint8Array} b
+ */
 function jpeg(b) {
   let i = 2;
   let turned = false;
+  let exifSeen = false;
   while (i + 4 <= b.length) {
     if (b[i] !== 0xff) return null;
     let m = b[i + 1];
@@ -113,7 +123,10 @@ function jpeg(b) {
     if (i + 2 > b.length) return null;
     const len = u16be(b, i);
     if (len < 2) return null;
-    if (m === 0xe1 && i + 8 <= b.length && ascii(b, i + 2, 6) === 'Exif\0\0') turned = exifTurned(b, i + 8, Math.min(b.length, i + len)) || turned;
+    if (m === 0xe1 && !exifSeen && len > 8 && i + 8 <= b.length && ascii(b, i + 2, 6) === 'Exif\0\0') {
+      exifSeen = true;
+      turned = exifTurned(b, i + 8, Math.min(b.length, i + len));
+    }
     // SOF0 to SOF15, without DHT (C4), JPG (C8) and DAC (CC)
     if (m >= 0xc0 && m <= 0xcf && m !== 0xc4 && m !== 0xc8 && m !== 0xcc) {
       if (i + 7 > b.length) return null;
@@ -263,26 +276,26 @@ function boxAt(b, i, end) {
     body = i + 16;
   }
   if (size < body - i || i + size > end) return null;
-  return { type: ascii(b, i + 4, 4), body, end: i + size };
+  // the type's four bytes read one by one, as ascii() would, without its copy: a walk may meet millions of boxes
+  return { type: String.fromCharCode(b[i + 4], b[i + 5], b[i + 6], b[i + 7]), body, end: i + size };
 }
 
 /**
- * The boxes that fill the range from `start` to `end`, in order, or null when one of them does not lie whole in it.
+ * The boxes that fill the range from `start` to `end`, in order, one at a time; null in their place when one of them
+ * does not lie whole in it, and the walk ends there. They are not kept: a file of 40 MB holds millions of boxes of 8
+ * bytes, and the walk holds no more than the one it is at.
  * @param {Uint8Array} b
  * @param {number} start
  * @param {number} end
- * @returns {Box[] | null}
+ * @returns {Generator<Box | null, void>}
  */
-function children(b, start, end) {
-  const boxes = [];
-  let i = start;
-  while (i < end) {
+function* children(b, start, end) {
+  for (let i = start; i < end; ) {
     const box = boxAt(b, i, end);
-    if (!box) return null;
-    boxes.push(box);
+    yield box;
+    if (!box) return;
     i = box.end;
   }
-  return boxes;
 }
 
 /**
@@ -335,38 +348,60 @@ function avif(b) {
 }
 
 /**
- * The property boxes assigned to the primary item, in the order its ipma entry lists them. null when pitm, iprp or
- * ipco is missing or not whole, when the item has no entry or more than one (HEIF names an item once across its ipma
- * boxes), or when an index points past the properties in ipco, which are counted from 1. Index 0 stands for no
- * property.
+ * The property boxes assigned to the primary item, in the order its ipma entry lists them. null when a box in meta,
+ * iprp or ipco is not whole, when pitm, iprp or ipco is missing, when the item has no entry or more than one (HEIF
+ * names an item once across its ipma boxes), or when an index points past the properties in ipco, which are counted
+ * from 1. Index 0 stands for no property. Every box and every ipma entry is read, but only what the size needs is
+ * kept (the first pitm, iprp and ipco, the item's indexes, the properties up to the highest of them), so a file of
+ * millions of boxes or entries needs no more memory than a small one.
  * @param {Uint8Array} b
  * @param {Box} meta
  * @returns {Box[] | null}
  */
 function primaryProperties(b, meta) {
+  /** @type {Box | undefined} */
+  let pitm;
+  /** @type {Box | undefined} */
+  let iprp;
   // meta is a full box: its boxes start after the version and the flags
-  const inMeta = children(b, meta.body + 4, meta.end);
-  const pitm = inMeta?.find((box) => box.type === 'pitm');
-  const iprp = inMeta?.find((box) => box.type === 'iprp');
+  for (const box of children(b, meta.body + 4, meta.end)) {
+    if (!box) return null;
+    if (box.type === 'pitm') pitm ??= box;
+    else if (box.type === 'iprp') iprp ??= box;
+  }
   if (!pitm || !iprp) return null;
   const item = primaryItem(b, pitm);
-  const inIprp = children(b, iprp.body, iprp.end);
-  const ipco = inIprp?.find((box) => box.type === 'ipco');
-  if (item === null || !inIprp || !ipco) return null;
-  const properties = children(b, ipco.body, ipco.end);
-  if (!properties) return null;
-  /** @type {number[][]} */
-  const entries = [];
-  for (const ipma of inIprp.filter((box) => box.type === 'ipma')) {
-    const all = ipmaEntries(b, ipma);
-    if (!all) return null;
-    for (const entry of all) if (entry.item === item) entries.push(entry.indexes);
+  if (item === null) return null;
+  /** @type {Box | undefined} */
+  let ipco;
+  // the item's entries across the ipma boxes: how many, and the indexes of the first
+  let entries = 0;
+  /** @type {number[]} */
+  let indexes = [];
+  for (const box of children(b, iprp.body, iprp.end)) {
+    if (!box) return null;
+    if (box.type === 'ipco') ipco ??= box;
+    else if (box.type === 'ipma') {
+      const found = ipmaEntries(b, box, item);
+      if (!found) return null;
+      if (entries === 0 && found.count > 0) indexes = found.indexes;
+      entries += found.count;
+    }
   }
-  if (entries.length !== 1) return null;
+  if (!ipco || entries !== 1) return null;
+  // an index has at most 15 bits, so no more than 32,767 properties are kept
+  const highest = Math.max(0, ...indexes);
+  /** @type {Box[]} the properties up to the highest index */
+  const properties = [];
+  let count = 0;
+  for (const box of children(b, ipco.body, ipco.end)) {
+    if (!box) return null;
+    if (++count <= highest) properties.push(box);
+  }
   /** @type {Box[]} */
   const assigned = [];
-  for (const index of entries[0]) {
-    if (index > properties.length) return null;
+  for (const index of indexes) {
+    if (index > count) return null;
     if (index > 0) assigned.push(properties[index - 1]);
   }
   return assigned;
@@ -387,36 +422,40 @@ function primaryItem(b, pitm) {
 }
 
 /**
- * The entries of an ipma box (a full box): each item and the property indexes assigned to it, in order. The item's id
- * has 16 bits in version 0 and 32 bits in version 1. Each index follows a bit that marks the property as essential,
- * which the size does not need: 15 bits in two bytes with flag 1, else 7 bits in one byte. null for a box cut short or
- * of another version.
+ * The entries of an ipma box (a full box) for one item: how many entries name it, and the property indexes the first
+ * of them assigns, in order. Each entry is an item and its indexes; the item's id has 16 bits in version 0 and 32 bits
+ * in version 1. Each index follows a bit that marks the property as essential, which the size does not need: 15 bits
+ * in two bytes with flag 1, else 7 bits in one byte. Every entry is read; only the item's indexes are kept. null for a
+ * box cut short or of another version.
  * @param {Uint8Array} b
  * @param {Box} ipma
- * @returns { { item: number, indexes: number[] }[] | null }
+ * @param {number} item
+ * @returns { { count: number, indexes: number[] } | null }
  */
-function ipmaEntries(b, ipma) {
+function ipmaEntries(b, ipma, item) {
   if (ipma.body + 8 > ipma.end) return null;
   const version = b[ipma.body];
   if (version !== 0 && version !== 1) return null;
   const idBytes = version === 0 ? 2 : 4;
   const wide = (b[ipma.body + 3] & 1) === 1;
   const indexBytes = wide ? 2 : 1;
-  const entries = [];
+  let count = 0;
+  /** @type {number[]} */
+  const indexes = [];
   let i = ipma.body + 8;
   // the count is read from the file; each entry is checked against the box's end, so a false count ends there
   for (let n = u32be(b, ipma.body + 4); n > 0; n--) {
     if (i + idBytes + 1 > ipma.end) return null;
-    const item = version === 0 ? u16be(b, i) : u32be(b, i);
-    const count = b[i + idBytes];
+    const id = version === 0 ? u16be(b, i) : u32be(b, i);
+    const assigned = b[i + idBytes];
     i += idBytes + 1;
-    if (i + count * indexBytes > ipma.end) return null;
-    const indexes = [];
-    for (let k = 0; k < count; k++) indexes.push(wide ? u16be(b, i + 2 * k) & 0x7fff : b[i + k] & 0x7f);
-    entries.push({ item, indexes });
-    i += count * indexBytes;
+    if (i + assigned * indexBytes > ipma.end) return null;
+    if (id === item && count++ === 0) {
+      for (let k = 0; k < assigned; k++) indexes.push(wide ? u16be(b, i + 2 * k) & 0x7fff : b[i + k] & 0x7f);
+    }
+    i += assigned * indexBytes;
   }
-  return entries;
+  return { count, indexes };
 }
 
 /**

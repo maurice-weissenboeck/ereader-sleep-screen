@@ -342,7 +342,7 @@ describe('--help and --version', () => {
     assert.deepEqual(planOf('--version', '--help'), { kind: 'help' });
     assert.deepEqual(planOf('--version'), { kind: 'version' });
     assert.deepEqual(planOf('--version', '--list'), { kind: 'version' });
-    assert.equal(VERSION, '1.0.0');
+    assert.equal(VERSION, '1.1.0');
   });
 
   test('an argument that cannot be read at all is a mistake, also with --help', () => {

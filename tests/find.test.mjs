@@ -21,15 +21,17 @@ test('a model by its name, whatever the case and the spaces', () => {
   assert.deepEqual(ids('kobo clara colour'), ['kobo-clara-colour'], 'Clara BW has no colour in its name');
 });
 
-test('"paperwhite" finds the three Paperwhites, newest first, a year the one of that year; "kindle scribe" the one Scribe', () => {
+test('"paperwhite" finds the three Paperwhites, newest first, a year the one of that year; "kindle scribe" the three Scribes', () => {
   const paperwhites = ['kindle-paperwhite-2024', 'kindle-paperwhite-2021', 'kindle-paperwhite-2018'];
   assert.deepEqual(ids('paperwhite'), paperwhites);
   assert.deepEqual(ids('Kindle Paperwhite'), paperwhites);
   assert.deepEqual(ids('kindle paperwhite 2021'), ['kindle-paperwhite-2021']);
   assert.deepEqual(ids('Paperwhite (2018)'), ['kindle-paperwhite-2018']);
   assert.deepEqual(ids('oasis 2019'), ['kindle-oasis-2017-2019']);
-  assert.deepEqual(ids('kindle scribe'), ['kindle-scribe-2022-2024']);
-  assert.deepEqual(ids('Amazon Kindle Scribe'), ['kindle-scribe-2022-2024'], 'Amazon counts as Kindle');
+  assert.deepEqual(ids('kindle scribe'), ['kindle-scribe-2025', 'kindle-scribe-colorsoft', 'kindle-scribe-2022-2024']);
+  assert.deepEqual(ids('kindle scribe 2022'), ['kindle-scribe-2022-2024']);
+  assert.deepEqual(ids('scribe colorsoft'), ['kindle-scribe-colorsoft']);
+  assert.deepEqual(ids('Amazon Kindle Scribe'), ids('kindle scribe'), 'Amazon counts as Kindle');
 });
 
 test('"go 10.3" finds the three BOOX Go 10.3, and a number matches the whole part of a decimal', () => {
@@ -82,7 +84,7 @@ test('words that name no model are left out; a word no model has finds nothing',
 });
 
 test('a short word matches whole, a longer one the start of a word', () => {
-  assert.deepEqual(ids('kindle color'), ['kindle-colorsoft']);
+  assert.deepEqual(ids('kindle color'), ['kindle-colorsoft', 'kindle-scribe-colorsoft']);
   assert.deepEqual(ids('pa'), [], 'two letters match only a whole word');
   assert.deepEqual(ids('paper pro'), ['remarkable-paper-pro', 'remarkable-paper-pro-move']);
   assert.deepEqual(ids('q'), ['pocketbook-q']);

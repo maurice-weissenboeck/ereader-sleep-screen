@@ -55,8 +55,8 @@ test('the README states the counts of the data', () => {
   assert.ok(text.includes(`for ${read} of them`), `${read} of them carry a reading from the device`);
 });
 
-test('77 models from seven makers, the date a day', () => {
-  assert.equal(DATA.models.length, 77);
+test('79 models from seven makers, the date a day', () => {
+  assert.equal(DATA.models.length, 79);
   assert.equal(makersLine(DATA), 'Kindle, Kobo, BOOX, Supernote, PocketBook, tolino and reMarkable');
   assert.match(DATA.date, /^\d{4}-\d{2}-\d{2}$/);
 });

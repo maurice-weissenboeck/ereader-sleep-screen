@@ -10,7 +10,7 @@
 
 import { dirname } from 'node:path';
 
-import { Zlib } from 'fflate';
+import { Zlib, unzlibSync, zlibSync } from 'fflate';
 
 import { LIMITS, pngOf, prepareSource, screenOf } from '../src/index.mjs';
 import { VERSION, listJson, listText, plan, quote, usageText } from './args.mjs';
@@ -88,7 +88,7 @@ async function make(step, io) {
   if (picture.kind === 'refused') return fail(io, picture.message, EXIT.failed);
 
   const source = prepareSource(picture.rgba, picture.width, picture.height);
-  const png = pngOf(source, step.view, step.device, step.tone, { Zlib });
+  const png = pngOf(source, step.view, step.device, step.tone, { Zlib, zlibSync, unzlibSync });
 
   const written = toStdout ? await attempt(() => io.stdout(png)) : await attempt(() => io.writeFile(step.out, png, { overwrite: step.force }));
   if (written.kind === 'failed') {

@@ -20,8 +20,9 @@ test('package.json, the lock file and the command state one version', () => {
   assert.equal(LOCK.packages[''].version, VERSION);
 });
 
-test('the command and every export are files of the repository, and files the package ships', () => {
-  for (const file of [...Object.values(PACK.bin), ...Object.values(PACK.exports)]) {
+test('the command, every export and its types are files of the repository, and files the package ships', () => {
+  const exported = Object.values(PACK.exports).flatMap((/** @type { { types: string, default: string } } */ e) => [e.types, e.default]);
+  for (const file of [...Object.values(PACK.bin), ...exported]) {
     accessSync(path.join(ROOT, file), constants.R_OK);
     const top = file.replace(/^\.\//, '').split('/')[0];
     assert.ok(PACK.files.includes(top), `${file} is not under an entry of "files"`);

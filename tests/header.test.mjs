@@ -1,8 +1,9 @@
-// Two parts of the header reader (src/header.mjs).
+// Three parts of the header reader (src/header.mjs).
 // AVIF: the size as shown is the primary item's, found by walking the file's boxes, and a file whose boxes do not give
 // it whole gives null. Real files come from sharp (libheif), in several sizes and in all eight Exif orientations,
 // which sharp writes as irot and imir; every other case is a box tree built here, so that it reads as the file it
-// stands for.
+// stands for, among them files of millions of boxes, read in a process with a small heap.
+// A JPEG with more than one APP1 segment: the first Exif segment's orientation, held against sharp.
 // The Exif orientation of WebP and PNG: the stored size, marked turnInDoubt exactly where an Exif block in an EXIF
 // (WebP) or eXIf (PNG) chunk asks for a quarter turn, wherever the chunk lies, and needsWholeFile for a file whose
 // first bytes end before that is settled. Real files come from sharp in all eight orientations and are held against
@@ -12,6 +13,9 @@
 
 import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { crc32 } from 'node:zlib';
 import sharp from 'sharp';
 
@@ -336,6 +340,55 @@ describe('box trees built here', () => {
     // the 64-bit size cut off by the end of the bytes
     assert.equal(info(ftyp('avif'), [...u32(1), ...text('free'), 0, 0]), null);
   });
+
+  test('millions of entries or boxes within the 40 MB limit: the answer in a process with 256 MB of heap', () => {
+    // The code audit of 2026-12-15 (F4-2): the walk kept every box and every ipma entry, about 30 times the file, and
+    // a file just under LIMITS.maxBytes stopped such a process with a fatal out-of-memory error. Each file is built in
+    // the child: ftyp, then meta with pitm (item 1) and iprp, whose ipco holds ispe (100 x 50) and whose ipma gives
+    // item 1 that property; the rest of the 40 MB is one of: entries of other items in that ipma (3 bytes each), empty
+    // ipma boxes in iprp (16 bytes each), free boxes in ipco (8 bytes each) or in meta (8 bytes each).
+    const engine = pathToFileURL(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'src', 'index.mjs')).href;
+    for (const filler of ['ipma entries', 'ipma boxes', 'ipco boxes', 'meta boxes']) {
+      const code = `
+        import { LIMITS, checkPicture } from ${JSON.stringify(engine)};
+        const file = new Uint8Array(LIMITS.maxBytes - 4096);
+        // what the filler leaves free for the boxes after it
+        const room = (size) => Math.floor((file.length - at - 64) / size);
+        let at = 0;
+        const u32 = (v) => { file[at++] = v >>> 24; file[at++] = (v >>> 16) & 255; file[at++] = (v >>> 8) & 255; file[at++] = v & 255; };
+        const text = (s) => { for (const c of s) file[at++] = c.charCodeAt(0); };
+        const open = (type) => { const start = at; u32(0); text(type); return start; };
+        const close = (start) => { const end = at; at = start; u32(end - start); at = end; };
+        const frees = (n) => { for (let k = 0; k < n; k++) { u32(8); text('free'); } };
+        const filler = ${JSON.stringify(filler)};
+        const ftyp = open('ftyp'); text('avif'); u32(0); text('mif1'); text('avif'); close(ftyp);
+        const meta = open('meta'); u32(0);
+        const pitm = open('pitm'); u32(0); file[at++] = 0; file[at++] = 1; close(pitm);
+        const iprp = open('iprp');
+        const ipco = open('ipco');
+        const ispe = open('ispe'); u32(0); u32(100); u32(50); close(ispe);
+        if (filler === 'ipco boxes') frees(room(8));
+        close(ipco);
+        const ipma = open('ipma'); u32(0);
+        const others = filler === 'ipma entries' ? room(3) : 0;
+        u32(others + 1);
+        for (let k = 0; k < others; k++) { file[at++] = 0; file[at++] = 2; file[at++] = 0; }
+        file[at++] = 0; file[at++] = 1; file[at++] = 1; file[at++] = 1;
+        close(ipma);
+        if (filler === 'ipma boxes') for (let n = room(16); n > 0; n--) { const empty = open('ipma'); u32(0); u32(0); close(empty); }
+        close(iprp);
+        if (filler === 'meta boxes') frees(room(8));
+        close(meta);
+        const bytes = file.subarray(0, at);
+        console.log(JSON.stringify({ size: bytes.length, info: checkPicture({ size: bytes.length, bytes }) }));
+      `;
+      const child = spawnSync(process.execPath, ['--max-old-space-size=256', '--input-type=module', '--eval', code], { encoding: 'utf8', timeout: 60_000 });
+      assert.equal(child.status, 0, `${filler}: ${child.signal ?? ''} ${child.stderr.slice(-400)}`);
+      const { size, info: answer } = JSON.parse(child.stdout);
+      assert.ok(size > LIMITS.maxBytes - 4096 - 100 && size <= LIMITS.maxBytes, `${filler}: ${size} bytes`);
+      assert.deepEqual(answer, avif(100, 50), filler);
+    }
+  });
 });
 
 /**
@@ -422,6 +475,46 @@ function pngChunks(bytes) {
   }
   return chunks;
 }
+
+describe('the Exif orientation of a JPEG with more than one APP1 segment', () => {
+  // The code audit of 2026-12-15 (F4-3): the header turned a JPEG when any of its Exif segments asked for a quarter
+  // turn, while decoders apply one segment. Chromium (Skia's SkJpegMetadataDecoder: the first APP1 segment that starts
+  // with "Exif\0" and holds more than its 6 bytes), Safari (ImageIO, read on macOS) and sharp take the first Exif
+  // segment, also when it holds no orientation; an APP1 segment of another kind (XMP) before it does not count.
+  /** An APP1 segment holding `data`. @param {...(number | Bytes)} data @returns {Bytes} */
+  const app1 = (...data) => [0xff, 0xe1, ...u16(data.flat().length + 2), ...data.flat()];
+  /** A JPEG of 60 x 20 pixels by sharp, with these APP1 segments right after its start. @param {...Bytes} segments */
+  async function jpegWith(...segments) {
+    const plain = await sharp({ create: { width: 60, height: 20, channels: 3, background: '#888888' } }).jpeg().toBuffer();
+    return new Uint8Array([0xff, 0xd8, ...segments.flat(), ...plain.subarray(2)]);
+  }
+  const orientation = (/** @type {number} */ v) => app1(exif(v, { prefix: true }));
+  const xmp = app1(text('http://ns.adobe.com/xap/1.0/\0<x:xmpmeta xmlns:x="adobe:ns:meta/"/>'));
+  // an Exif segment without an orientation: its one tag is the image width (0x0100)
+  const none = app1(exif(60, { prefix: true, tag: 0x0100 }));
+  const jpeg = (/** @type {number} */ width, /** @type {number} */ height) => ({ type: 'jpeg', width, height });
+
+  test("the first Exif segment's orientation, as the command's decoder (sharp) applies it", async () => {
+    for (const [name, segments, shown] of /** @type {[string, Bytes[], ReturnType<typeof jpeg>][]} */ ([
+      ['1 then 6', [orientation(1), orientation(6)], jpeg(60, 20)],
+      ['6 then 1', [orientation(6), orientation(1)], jpeg(20, 60)],
+      ['8 then 8', [orientation(8), orientation(8)], jpeg(20, 60)],
+      ['none then 6', [none, orientation(6)], jpeg(60, 20)],
+      ['XMP then 6', [xmp, orientation(6)], jpeg(20, 60)],
+      ['XMP, 3, then 6', [xmp, orientation(3), orientation(6)], jpeg(60, 20)],
+    ])) {
+      const file = await jpegWith(...segments);
+      assert.deepEqual(pictureInfo(file), shown, name);
+      const { autoOrient } = await sharp(file).metadata();
+      assert.deepEqual([autoOrient.width, autoOrient.height], [shown.width, shown.height], `${name}: sharp`);
+    }
+  });
+
+  test('an Exif segment of nothing but its six bytes "Exif\\0\\0" is passed over, as Chromium and Safari do', async () => {
+    // sharp takes that empty segment and applies no orientation; the header follows the browsers, whose decode it sizes
+    assert.deepEqual(pictureInfo(await jpegWith(app1(text('Exif'), 0, 0), orientation(6))), jpeg(20, 60));
+  });
+});
 
 describe('the Exif orientation of WebP and PNG, in files by sharp', () => {
   test('all eight orientations: the stored size, marked turnInDoubt for 5 to 8 only', async () => {

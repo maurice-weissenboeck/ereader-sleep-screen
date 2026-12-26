@@ -26,7 +26,7 @@
 // A WebP or a PNG marked turnInDoubt is the exception: the browser decodes it at its full size (decoded, below).
 
 import { HEAD_BYTES, LIMITS, Refused, Stopped, START, step, mustStop, keptScreen, screenKey, checkPicture, needsWholeFile, workSize, prepareSource, renderScreen, previewOf, encodePng, screenOf, slicer } from '../src/index.mjs';
-import { Zlib } from './vendor/fflate.mjs';
+import { Zlib, unzlibSync, zlibSync } from './vendor/fflate.mjs';
 
 // The engine's types, named from the functions imported above, so that the import stays the one place that names
 // the engine's path.
@@ -270,7 +270,7 @@ async function render(id, request, picture) {
  */
 async function png(id, request, picture) {
   const image = await screenPixels(id, picture, request, 0, 0.7);
-  const bytes = await drive(encodePng(image, { Zlib }), id, 0.7, 1);
+  const bytes = await drive(encodePng(image, { Zlib, zlibSync, unzlibSync }), id, 0.7, 1);
   return { answer: { type: 'png', bytes } };
 }
 
